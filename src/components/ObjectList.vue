@@ -17,9 +17,27 @@
       :item-value="item => item.id"
       hover
       :sort-by="sortBy"
+      :search="columnFilterKey"
       :loading="loading"
       loading-text="Loading data..."
     >
+      <!-- The default header content (VDataTableHeaders), plus the column's filter. -->
+      <template
+        v-for="(spec, key) in columnFilterSpecs"
+        :key="key"
+        v-slot:[`header.${key}`]="{ column, getSortIcon }"
+      >
+        <div class="v-data-table-header__content">
+          <span class="column-title">{{ column.title }}</span>
+          <v-icon v-if="column.sortable" class="v-data-table-header__sort-icon" :icon="getSortIcon(column)" />
+          <column-filter
+            :title="column.title ?? String(key)"
+            :spec="spec"
+            :model-value="columnFilters[key]"
+            @update:model-value="setColumnFilter(String(key), $event)"
+          />
+        </div>
+      </template>
       <template v-slot:item.name="{ item }">
         <span class="short-links">
           <v-tooltip activator="parent" location="top" :open-delay="200">{{ item.name }}</v-tooltip>
@@ -79,10 +97,13 @@
 
 <script setup lang="ts">
 import moment from "moment";
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 
+import ColumnFilter from "@/components/ColumnFilter.vue";
 import * as objectsApi from "@/services/objects";
 import type { LooseYetiObject } from "@/services/types";
+import { buildColumnQuery } from "@/utils/columnFilters";
+import type { ColumnFilterSpec, ColumnFilterValue } from "@/utils/columnFilters";
 
 const props = withDefaults(
   defineProps<{
@@ -101,6 +122,8 @@ const props = withDefaults(
      * otherwise notice and re-fetch.
      */
     searchTrigger?: number;
+    /** The filter each filterable column offers, by column key. */
+    columnFilterSpecs?: Record<string, ColumnFilterSpec>;
   }>(),
   {
     searchQuery: "",
@@ -113,11 +136,13 @@ const props = withDefaults(
     ],
     filterAliases: () => [],
     checkable: false,
-    searchTrigger: 0
+    searchTrigger: 0,
+    columnFilterSpecs: () => ({})
   }
 );
 
-const emit = defineEmits<{ totalUpdated: [total: number] }>();
+/** filtersChanged carries whether any column filter is active now. */
+const emit = defineEmits<{ totalUpdated: [total: number]; filtersChanged: [active: boolean] }>();
 
 interface SortItem {
   key: string;
@@ -135,6 +160,22 @@ const perPage = ref(20);
 const total = ref(0);
 const loading = ref(true);
 const sortBy = ref<SortItem[]>([{ key: "name", order: "asc" }]);
+
+const columnFilters = ref<Record<string, ColumnFilterValue | undefined>>({});
+const columnQuery = computed(() => buildColumnQuery(props.columnFilterSpecs, columnFilters.value));
+/**
+ * Bound to the table's `search`: when it changes, Vuetify goes back to page 1 and
+ * emits update:options with the table's own page size and sort, which reloads.
+ */
+const columnFilterKey = computed(() => JSON.stringify(columnQuery.value));
+
+function setColumnFilter(key: string, value: ColumnFilterValue | undefined) {
+  columnFilters.value = { ...columnFilters.value, [key]: value };
+  emit("filtersChanged", Object.keys(columnQuery.value).length > 0);
+}
+
+/** Only the latest request may update the table; an older, slower one is ignored. */
+let latestRequest = 0;
 
 /**
  * Turns the free-text search box into a query object.
@@ -173,11 +214,13 @@ function extractParamsFromSearchQuery(searchTerm: string, defaultKey: string): R
 }
 
 async function loadObjects({ page: requestedPage, itemsPerPage, sortBy: requestedSort }: TableOptions) {
+  const requestNumber = ++latestRequest;
   loading.value = true;
   const request: Record<string, unknown> = {
     page: requestedPage - 1,
     count: itemsPerPage === -1 ? 0 : itemsPerPage,
-    query: extractParamsFromSearchQuery(props.searchQuery, "name"),
+    // On the same key, a column filter wins over the search box.
+    query: { ...extractParamsFromSearchQuery(props.searchQuery, "name"), ...columnQuery.value },
     filter_aliases: props.filterAliases,
     sorting: requestedSort.map(sort => [sort.key, sort.order === "asc"])
   };
@@ -187,13 +230,18 @@ async function loadObjects({ page: requestedPage, itemsPerPage, sortBy: requeste
 
   try {
     const response = await objectsApi.searchByEndpoint(props.searchType, request);
+    if (requestNumber !== latestRequest) {
+      return;
+    }
     items.value = response.items;
     if (response.total !== total.value) {
       total.value = response.total;
       emit("totalUpdated", total.value);
     }
   } finally {
-    loading.value = false;
+    if (requestNumber === latestRequest) {
+      loading.value = false;
+    }
   }
 }
 
@@ -208,6 +256,15 @@ watch(
 
 
 <style>
+/* With the filter buttons, titles fit on one line each from a 1600px wide window; on
+   narrower ones they wrap rather than make the table scroll sideways. The limit is a
+   little lower because a browser can count a 1600px window as a fraction less. */
+@media (min-width: 1590px) {
+  .column-title {
+    white-space: nowrap;
+  }
+}
+
 .short-links {
   white-space: nowrap;
   text-overflow: ellipsis;

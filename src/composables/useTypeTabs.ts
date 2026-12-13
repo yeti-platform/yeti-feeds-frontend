@@ -2,6 +2,8 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 
 import type { ObjectTypeDefinition } from "@/definitions/types";
+import { columnFilterFor } from "@/utils/columnFilters";
+import type { ColumnFilterSpec } from "@/utils/columnFilters";
 
 /**
  * The shared behaviour of the per-type search views (EntitySearch,
@@ -39,7 +41,23 @@ export function useTypeTabs(types: ObjectTypeDefinition[]) {
   }
 
   const activeHash = computed(() => route.hash);
-  const displayedTypes = computed(() => types.filter(type => counts.value[type.type] > 0));
+  /** Types whose list has an active column filter. */
+  const filteredTypes = ref<Record<string, boolean>>({});
+
+  // A tab stays while it is active or has a column filter, even at 0 results: the
+  // filter may be what emptied it, and it must stay reachable to change or clear.
+  const displayedTypes = computed(() =>
+    types.filter(
+      type => counts.value[type.type] > 0 || type.type === activeTab.value || filteredTypes.value[type.type]
+    )
+  );
+
+  /** Called by each ObjectList when its column filters change. */
+  function setColumnFiltered(type: string, active: boolean) {
+    filteredTypes.value[type] = active;
+    // Once the user filters, results no longer move them to another tab.
+    autoTab.value = false;
+  }
 
   function navigateToFirstPopulatedTab() {
     for (const typeDef of types) {
@@ -70,6 +88,19 @@ export function useTypeTabs(types: ObjectTypeDefinition[]) {
         maxWidth: field.maxWidth,
         sortable: field.sortable || false
       }));
+  }
+
+  /** The filter each listed column of this type offers, by column key. */
+  function getColumnFiltersForType(typeName: string): Record<string, ColumnFilterSpec> {
+    const typeDef = types.find(type => type.type === typeName);
+    const specs: Record<string, ColumnFilterSpec> = {};
+    for (const field of typeDef?.fields ?? []) {
+      const spec = field.displayList ? columnFilterFor(field) : null;
+      if (spec) {
+        specs[field.field] = spec;
+      }
+    }
+    return specs;
   }
 
   /**
@@ -119,6 +150,8 @@ export function useTypeTabs(types: ObjectTypeDefinition[]) {
     countObjects,
     navigateToFirstPopulatedTab,
     getFieldForType,
+    getColumnFiltersForType,
+    setColumnFiltered,
     getAliasesForType,
     toggleNewObjectFullscreen,
     searchQuery,
