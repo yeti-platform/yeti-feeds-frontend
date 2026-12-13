@@ -20,7 +20,9 @@
           :search-trigger="searchTrigger"
           :headers="getFieldForType(typeDef.type)"
           :filter-aliases="getAliasesForType(typeDef.type)"
+          :column-filter-specs="getColumnFiltersForType(typeDef.type)"
           @totalUpdated="countEntities(typeDef.type, $event)"
+          @filtersChanged="setColumnFiltered(typeDef.type, $event)"
         />
       </v-window-item>
     </v-window>
@@ -85,6 +87,8 @@ const {
   displayedTypes: displayedEntityTypes,
   countObjects: countEntities,
   getFieldForType,
+  getColumnFiltersForType,
+  setColumnFiltered,
   getAliasesForType,
   toggleNewObjectFullscreen,
   searchQuery,
